@@ -172,10 +172,30 @@ func resolveSystemUpdateEnvironment(obmondoAPI api.ObmondoClient, certname strin
 	return resolveOpenvoxEnvironment(obmondoAPI, certname, "", opensource)
 }
 
+// checkReboot is system.CheckReboot; tests swap it to simulate a failed check.
+var checkReboot = system.CheckReboot
+
+// ValidateSystemUpdateConfig rejects flag combinations before the run starts. It works on the
+// resolved config, so RESULT_FILE from the environment counts like --result-file (cobra's
+// MarkFlagsRequiredTogether only sees flags).
+func ValidateSystemUpdateConfig(cfg config.Config) error {
+	switch {
+	case cfg.AgentControlled && cfg.ResultFile == "":
+		return errors.New("--agent-controlled needs --result-file (or RESULT_FILE)")
+	case !cfg.AgentControlled && cfg.ResultFile != "":
+		return errors.New("--result-file is only used with --agent-controlled")
+	}
+	return nil
+}
+
 // runAgentControlled updates the packages for kubeaid-agent and writes whether the node needs a
 // reboot to resultFile as system.RebootCheck JSON. It never reboots and takes no Obmondo
-// client, so it cannot check or close a service window. On failure it returns an error and
-// writes no result.
+// client, so it cannot check or close a service window.
+//
+// kubeaid-agent marks a node failed on any non-zero exit, so only a failure that leaves the
+// packages not upgraded returns an error (and writes no result). Once the upgrade succeeded, a
+// failed cache cleanup or reboot check is logged as a warning and the result is still written:
+// the cleanup failure is ignored, and a failed reboot check reports a reboot as needed.
 func runAgentControlled(runner shell.Runner, cmds system.CertificateManagerCommands, distribution, resultFile string) error {
 	if resultFile == "" {
 		return errors.New("--result-file is required with --agent-controlled")
@@ -183,21 +203,25 @@ func runAgentControlled(runner shell.Runner, cmds system.CertificateManagerComma
 
 	slog.Info("agent-controlled system-update: packages only, no reboot", slog.String("result_file", resultFile))
 
-	if err := cmds.UpdateRepositoryList(); err != nil {
-		return fmt.Errorf("unable to update repository: %w", err)
-	}
+	// No separate cmds.UpdateRepositoryList here: on Debian it is a plain `apt update` without a
+	// lock timeout, and UpdateSystem refreshes the lists itself (with the timeout) before upgrading.
 
 	if err := cmds.CheckAndInstallCaCertificates(); err != nil {
 		return fmt.Errorf("unable to check if ca certs are installed: %w", err)
 	}
 
 	if err := system.UpdateSystem(runner, distribution); err != nil {
-		return fmt.Errorf("unable to update system: %w", err)
+		if !errors.Is(err, system.ErrPostUpgradeCleanup) {
+			return fmt.Errorf("unable to update system: %w", err)
+		}
+		slog.Warn("packages upgraded, but the cleanup afterwards failed", slog.Any("error", err))
 	}
 
-	check, err := system.CheckReboot(runner, distribution)
+	check, err := checkReboot(runner, distribution)
 	if err != nil {
-		return fmt.Errorf("unable to check whether a reboot is needed: %w", err)
+		slog.Warn("packages upgraded, but the reboot check failed; reporting a reboot as needed",
+			slog.Any("error", err))
+		check = system.RebootCheck{Required: true, Reason: system.RebootReasonUnknown}
 	}
 
 	result, err := json.Marshal(check)

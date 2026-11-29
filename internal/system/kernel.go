@@ -77,6 +77,9 @@ func CheckKernelAndRebootIfNeeded(runner shell.Runner, distribution string, noRe
 const (
 	RebootReasonKernel = "kernel"
 	RebootReasonFile   = "reboot-required-file"
+	// RebootReasonUnknown is reported when the check itself failed after an update. A reboot
+	// is then assumed, so ops look at the node rather than miss a pending kernel.
+	RebootReasonUnknown = "unknown"
 )
 
 // RebootCheck says whether the node needs a reboot after an update and why. Its JSON form is

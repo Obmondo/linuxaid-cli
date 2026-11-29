@@ -1,6 +1,7 @@
 package system
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -44,6 +45,11 @@ const (
 	aptLockTimeout = "-o DPkg::Lock::Timeout=600"
 )
 
+// ErrPostUpgradeCleanup marks a failure in the cache cleanup that runs after the packages were
+// upgraded (autoremove, clean). The node is updated by then, so callers that only care about the
+// upgrade, such as an agent-controlled run, can treat it as a warning.
+var ErrPostUpgradeCleanup = errors.New("post-upgrade cleanup failed")
+
 func updateDebian(runner shell.Runner) error {
 	slog.Info("running apt update/upgrade/autoremove")
 
@@ -75,12 +81,12 @@ func updateDebian(runner shell.Runner) error {
 
 	if autoremove := runner.Run(aptAutoremoveCmd); autoremove.Err != nil {
 		slog.Error("failed to remove unused dependencies", slog.Any("error", autoremove.Err))
-		return autoremove.Err
+		return fmt.Errorf("%w: apt-get autoremove: %w", ErrPostUpgradeCleanup, autoremove.Err)
 	}
 
 	if clean := runner.Run(aptCleanCmd); clean.Err != nil {
 		slog.Error("failed to clean apt cache", slog.Any("error", clean.Err))
-		return clean.Err
+		return fmt.Errorf("%w: apt-get clean: %w", ErrPostUpgradeCleanup, clean.Err)
 	}
 
 	return nil
@@ -106,7 +112,7 @@ func updateSUSE(runner shell.Runner) error {
 
 	if clean := runner.Run("zypper clean --all"); clean.Err != nil {
 		slog.Error("failed to clean zypper cache", slog.Any("error", clean.Err))
-		return clean.Err
+		return fmt.Errorf("%w: zypper clean: %w", ErrPostUpgradeCleanup, clean.Err)
 	}
 
 	return nil
@@ -132,7 +138,7 @@ func updateRedHat(runner shell.Runner) error {
 
 	if clean := runner.Run("yum clean all"); clean.Err != nil {
 		slog.Error("failed to clean yum cache", slog.Any("error", clean.Err))
-		return clean.Err
+		return fmt.Errorf("%w: yum clean: %w", ErrPostUpgradeCleanup, clean.Err)
 	}
 
 	return nil

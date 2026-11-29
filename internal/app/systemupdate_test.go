@@ -2,11 +2,13 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/config"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/shell"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/shell/shelltest"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/system"
@@ -100,6 +102,105 @@ func upgradeCommandsFor(t *testing.T) []string {
 	var out []string
 	for _, command := range probe.Commands() {
 		if strings.Contains(command, " upgrade") {
+			out = append(out, command)
+		}
+	}
+	return out
+}
+
+// TestAgentControlledCleanupFailureStillWritesResult: autoremove/clean run after the upgrade.
+// Failing there must not mark the node failed, so the run warns, writes the result and exits 0.
+func TestAgentControlledCleanupFailureStillWritesResult(t *testing.T) {
+	results := map[string]shell.Result{}
+	for _, command := range commandsContaining(t, " autoremove") {
+		results[command] = shell.Result{Err: errors.New("autoremove broke")}
+	}
+	runner, cmds := agentControlledRunner(t, results)
+	resultFile := filepath.Join(t.TempDir(), "node-update.json")
+
+	if err := runAgentControlled(runner, cmds, system.ConstDistributionNameUbuntu, resultFile); err != nil {
+		t.Fatalf("expected a cleanup failure to be a warning, got %v", err)
+	}
+	if _, err := os.Stat(resultFile); err != nil {
+		t.Fatalf("expected a result file after a cleanup failure: %v", err)
+	}
+}
+
+// TestAgentControlledSkipsSeparateRepoListUpdate: the plain `apt update` has no lock timeout
+// and is fatal, so apt-daily holding the lists lock would fail the Job before any upgrade.
+// updateDebian already runs apt-get update with the lock timeout.
+func TestAgentControlledSkipsSeparateRepoListUpdate(t *testing.T) {
+	runner, cmds := agentControlledRunner(t, nil)
+
+	if err := runAgentControlled(runner, cmds, system.ConstDistributionNameUbuntu, filepath.Join(t.TempDir(), "r.json")); err != nil {
+		t.Fatalf("runAgentControlled: %v", err)
+	}
+	for _, command := range runner.Commands() {
+		if command == "apt update" {
+			t.Errorf("agent-controlled run must not call the lock-less %q, got %v", command, runner.Commands())
+		}
+	}
+}
+
+// TestAgentControlledRebootCheckFailureWritesConservativeResult: the packages are updated by
+// then, so a failed reboot check must not fail the node. Report a reboot as needed, so ops look.
+func TestAgentControlledRebootCheckFailureWritesConservativeResult(t *testing.T) {
+	orig := checkReboot
+	t.Cleanup(func() { checkReboot = orig })
+	checkReboot = func(shell.Runner, string) (system.RebootCheck, error) {
+		return system.RebootCheck{}, errors.New("uname failed")
+	}
+	runner, cmds := agentControlledRunner(t, nil)
+	resultFile := filepath.Join(t.TempDir(), "node-update.json")
+
+	if err := runAgentControlled(runner, cmds, system.ConstDistributionNameUbuntu, resultFile); err != nil {
+		t.Fatalf("expected a reboot-check failure to be a warning, got %v", err)
+	}
+	raw, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatalf("result file not written: %v", err)
+	}
+	var got system.RebootCheck
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("bad JSON %s: %v", raw, err)
+	}
+	if !got.Required || got.Reason != system.RebootReasonUnknown {
+		t.Errorf("expected reboot_required with reason %q, got %+v", system.RebootReasonUnknown, got)
+	}
+}
+
+// TestValidateSystemUpdateConfig: --agent-controlled without a result file (flag or RESULT_FILE)
+// fails before the run starts.
+func TestValidateSystemUpdateConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     config.Config
+		wantErr bool
+	}{
+		{"plain run", config.Config{}, false},
+		{"agent with result file", config.Config{AgentControlled: true, ResultFile: "/opt/obmondo/run/r.json"}, false},
+		{"agent without result file", config.Config{AgentControlled: true}, true},
+		{"result file alone", config.Config{ResultFile: "/x"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateSystemUpdateConfig(tc.cfg); (err != nil) != tc.wantErr {
+				t.Errorf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// commandsContaining returns the commands UpdateSystem issues on Ubuntu that contain substring.
+func commandsContaining(t *testing.T, substring string) []string {
+	t.Helper()
+	probe := &shelltest.Recorder{}
+	if err := system.UpdateSystem(probe, system.ConstDistributionNameUbuntu); err != nil {
+		t.Fatalf("probe UpdateSystem: %v", err)
+	}
+	var out []string
+	for _, command := range probe.Commands() {
+		if strings.Contains(command, substring) {
 			out = append(out, command)
 		}
 	}
