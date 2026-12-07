@@ -75,7 +75,7 @@ linuxaid-cli run-openvox --certname web01.example
 - **Automated Puppet Agent Management**: Complete lifecycle management including installation, configuration, and execution
 - **Remote Logging**: gRPC-based streaming of command execution output to Obmondo API
 - **Service Window Coordination**: Integrates with Obmondo backend for maintenance window management
-- **Multi-Distribution Support**: Ubuntu, Debian, RHEL, CentOS, SLES, OracleLinux, and TurrisOS
+- **Multi-Distribution Support**: `linuxaid-install` supports Ubuntu (22.04, 24.04, 26.04), RHEL, CentOS Stream, Rocky Linux, and Oracle Linux (8 and 9), SUSE Linux Enterprise 15, and TurrisOS out of the box (Debian and Ubuntu 20.04 require installing `openvox-agent` manually before running `linuxaid-install --masterless`; AlmaLinux is not supported; `system-update` supports Ubuntu, Debian, RHEL, CentOS Stream, Rocky Linux, SLES, and TurrisOS)
 
 ## Configuration
 
