@@ -1,6 +1,7 @@
 package system
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -34,8 +35,20 @@ func UpdateSystem(runner shell.Runner, distribution string) error {
 // that question aborts the whole upgrade. confdef/confold keep the local file.
 const (
 	dpkgConfigureCmd = "dpkg --force-confdef --force-confold --configure -a"
-	aptUpgradeCmd    = "apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade -y"
+	aptUpgradeCmd    = "apt-get " + aptLockTimeout + " -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade -y"
+	aptUpdateCmd     = "apt-get " + aptLockTimeout + " update"
+	aptAutoremoveCmd = "apt-get " + aptLockTimeout + " autoremove -y"
+	aptCleanCmd      = "apt-get " + aptLockTimeout + " clean"
+
+	// aptLockTimeout makes apt wait up to 10 minutes for the dpkg lock instead of failing at
+	// once when another apt run (apt-daily, an operator, an older update job) holds it.
+	aptLockTimeout = "-o DPkg::Lock::Timeout=600"
 )
+
+// ErrPostUpgradeCleanup marks a failure in the cache cleanup that runs after the packages were
+// upgraded (autoremove, clean). The node is updated by then, so callers that only care about the
+// upgrade, such as an agent-controlled run, can treat it as a warning.
+var ErrPostUpgradeCleanup = errors.New("post-upgrade cleanup failed")
 
 func updateDebian(runner shell.Runner) error {
 	slog.Info("running apt update/upgrade/autoremove")
@@ -51,7 +64,7 @@ func updateDebian(runner shell.Runner) error {
 		return fmt.Errorf("dpkg --configure -a failed: exit status %d", result.ExitCode)
 	}
 
-	if result := runner.Quiet("apt-get update"); result.Err != nil {
+	if result := runner.Quiet(aptUpdateCmd); result.Err != nil {
 		slog.Error("failed to update all repositories", slog.Any("error", result.Err))
 	}
 
@@ -66,14 +79,14 @@ func updateDebian(runner shell.Runner) error {
 		return fmt.Errorf("apt-get update and upgrade failed: exit status %d", upgrade.ExitCode)
 	}
 
-	if autoremove := runner.Run("apt-get autoremove -y"); autoremove.Err != nil {
+	if autoremove := runner.Run(aptAutoremoveCmd); autoremove.Err != nil {
 		slog.Error("failed to remove unused dependencies", slog.Any("error", autoremove.Err))
-		return autoremove.Err
+		return fmt.Errorf("%w: apt-get autoremove: %w", ErrPostUpgradeCleanup, autoremove.Err)
 	}
 
-	if clean := runner.Run("apt-get clean"); clean.Err != nil {
+	if clean := runner.Run(aptCleanCmd); clean.Err != nil {
 		slog.Error("failed to clean apt cache", slog.Any("error", clean.Err))
-		return clean.Err
+		return fmt.Errorf("%w: apt-get clean: %w", ErrPostUpgradeCleanup, clean.Err)
 	}
 
 	return nil
@@ -99,7 +112,7 @@ func updateSUSE(runner shell.Runner) error {
 
 	if clean := runner.Run("zypper clean --all"); clean.Err != nil {
 		slog.Error("failed to clean zypper cache", slog.Any("error", clean.Err))
-		return clean.Err
+		return fmt.Errorf("%w: zypper clean: %w", ErrPostUpgradeCleanup, clean.Err)
 	}
 
 	return nil
@@ -125,7 +138,7 @@ func updateRedHat(runner shell.Runner) error {
 
 	if clean := runner.Run("yum clean all"); clean.Err != nil {
 		slog.Error("failed to clean yum cache", slog.Any("error", clean.Err))
-		return clean.Err
+		return fmt.Errorf("%w: yum clean: %w", ErrPostUpgradeCleanup, clean.Err)
 	}
 
 	return nil
