@@ -150,23 +150,57 @@ func resolveCustomerURLs(obmondoAPI api.ObmondoClient, cfg config.Config) (prome
 // resolveSystemUpdateEnvironment decides which puppet environment this update runs with. A window
 // that pins a linuxaid tag - an automatic window the tag of its update cycle, an adhoc window the
 // tag it was booked with or the one of the cycle it follows - always wins over the environment the
-// API resolves for the node, both over the latest release, which would drift ahead mid-cycle, and
-// over an environment pinned for the certname. Everything else (opensource nodes, and a window
-// that pinned no tag) falls back to the usual resolution.
-func resolveSystemUpdateEnvironment(obmondoAPI api.ObmondoClient, certname string, serviceWindow *api.ServiceWindow, opensource bool) string {
-	if !opensource {
-		if environment := serviceWindow.PuppetEnvironment(); environment != "" {
-			slog.Info("using the environment pinned by the service window",
-				slog.String("environment", environment), slog.String("window_type", serviceWindow.WindowType))
-			return environment
-		}
+// API resolves for the node. Everything else (a window that pinned no tag) asks the API, and when
+// it cannot answer the error tells the caller to skip the run rather than update on a guessed
+// environment; the next run inside the window asks again.
+func resolveSystemUpdateEnvironment(obmondoAPI api.ObmondoClient, certname string, serviceWindow *api.ServiceWindow, opensource bool) (string, error) {
+	if opensource {
+		return constant.DefaultOpenvoxEnv, nil
+	}
 
-		if serviceWindow != nil && serviceWindow.WindowType == constant.ServiceWindowTypeAutomatic {
-			slog.Warn("the automatic service window pinned no linuxaid tag, asking the API for the environment")
+	if environment := serviceWindow.PuppetEnvironment(); environment != "" {
+		slog.Info("using the environment pinned by the service window",
+			slog.String("environment", environment), slog.String("window_type", serviceWindow.WindowType))
+		return environment, nil
+	}
+
+	return fetchServerEnvironment(obmondoAPI, certname)
+}
+
+// systemUpdatePreflight asks Obmondo the two things a run cannot start without: whether a service
+// window is open, and which puppet environment the window updates to. It runs before the slow
+// steps, so a run Obmondo cannot answer for gives up straight away. Every run reports whether
+// Obmondo could be asked: the metric is 1 only while runs are being given up for that reason and
+// goes back to 0 on the first run that gets its answers, window or no window.
+func systemUpdatePreflight(obmondoAPI api.ObmondoClient, cfg config.Config, runOpenvox bool) (serviceWindow *api.ServiceWindow, environment string, proceed bool) {
+	metric := environmentMetric{dir: cfg.TextfileCollectorDir, command: commandSystemUpdate}
+
+	serviceWindow, err := obmondoAPI.GetServiceWindowStatus()
+	if err != nil {
+		metric.write(true)
+		slog.Error("unable to get service window status", slog.String("error", err.Error()))
+		return nil, "", false
+	}
+
+	if !serviceWindow.IsWindowOpen {
+		metric.write(false)
+		slog.Warn("exiting, service window is inactive")
+		return serviceWindow, "", false
+	}
+
+	slog.Info("service window is active, going ahead")
+
+	// puppet.conf no longer pins an environment, so the run needs the one this window updates to
+	if runOpenvox {
+		if environment, err = resolveSystemUpdateEnvironment(obmondoAPI, cfg.Certname, serviceWindow, cfg.Opensource); err != nil {
+			metric.write(true)
+			slog.Error("unable to get the puppet environment, skipping this update", slog.String("error", err.Error()))
+			return serviceWindow, "", false
 		}
 	}
 
-	return resolveOpenvoxEnvironment(obmondoAPI, certname, "", opensource)
+	metric.write(false)
+	return serviceWindow, environment, true
 }
 
 // SystemUpdate runs the update workflow. A returned error means the run failed in a way the
@@ -208,19 +242,12 @@ func SystemUpdate(cfg config.Config) error {
 	obmondoAPIURL := api.GetObmondoURL()
 	obmondoAPI := api.NewObmondoClient(obmondoAPIURL, false, cfg.Certname)
 
-	serviceWindowNow, err := obmondoAPI.GetServiceWindowStatus()
-	if err != nil {
-		slog.Error("unable to get service window status", slog.String("error", err.Error()))
+	runOpenvox := openvoxInitiallyEnabled && !cfg.SkipOpenvox
+	serviceWindowNow, environment, proceed := systemUpdatePreflight(obmondoAPI, cfg, runOpenvox)
+	if !proceed {
+		// exit 0, otherwise the systemd service would be in failed status
 		return nil
 	}
-
-	// lets fail with exit 0, otherwise systemd service will be in failed status
-	if !serviceWindowNow.IsWindowOpen {
-		slog.Warn("exiting, service window is inactive")
-		return nil
-	}
-
-	slog.Info("service window is active, going ahead")
 
 	if err := cmds.UpdateRepositoryList(); err != nil {
 		return fmt.Errorf("unable to update repository: %w", err)
@@ -241,12 +268,9 @@ func SystemUpdate(cfg config.Config) error {
 
 	puppetService := puppet.NewService(obmondoAPI, runner, cfg)
 
-	if openvoxInitiallyEnabled && !cfg.SkipOpenvox {
+	if runOpenvox {
 		// Check if any existing puppet agent is already running
 		puppetService.WaitForAgent(constant.PuppetWaitForCertTimeOut)
-
-		// puppet.conf no longer pins an environment, so the run needs the one this window updates to
-		environment := resolveSystemUpdateEnvironment(obmondoAPI, cfg.Certname, serviceWindowNow, cfg.Opensource)
 
 		// Run puppet-agent and check the exit code, and exit this script, if it's not 0 or 2
 		if err := HandlePuppetRun(puppetService, environment); err != nil {

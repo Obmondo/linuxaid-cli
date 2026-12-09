@@ -382,7 +382,7 @@ func (c *obmondoClient) GetCustomerSettings(customerID string) (*CustomerSetting
 
 // GetServerEnvironment asks the API which puppet environment this node should run with. The
 // endpoint is authenticated by the node's client certificate and always resolves an answer, so an
-// empty environment means the API could not decide and the caller has to fall back.
+// empty environment means the API could not decide: run-openvox falls back, system-update skips.
 func (c *obmondoClient) GetServerEnvironment(certname string) (string, error) {
 	environmentURL := fmt.Sprintf("%s/servers/environment/certname/%s", c.apiURL, certname)
 

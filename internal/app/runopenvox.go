@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +15,18 @@ import (
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/config"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/constant"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/puppet"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+const (
+	commandRunOpenvox   = "run-openvox"
+	commandSystemUpdate = "system-update"
+
+	environmentMetricName         = "obmondo_environment_fetch_failed"
+	environmentMetricHelp         = "Whether the last run of the command could not get its service window or puppet environment from Obmondo (1) or could (0)"
+	environmentMetricCommandLabel = "command"
+	environmentMetricFilePattern  = "obmondo_environment_%s.prom"
 )
 
 // OpenvoxRun carries the per-run flags of the run-openvox command.
@@ -183,7 +196,7 @@ func RunOpenvox(cfg config.Config, opts OpenvoxRun) error {
 		obmondoAPI.ServerPing()
 	}
 
-	environment := resolveOpenvoxEnvironment(obmondoAPI, certname, opts.Environment, opensource)
+	environment := resolveOpenvoxEnvironment(obmondoAPI, certname, opts.Environment, opensource, cfg.TextfileCollectorDir)
 	slog.Info("resolved puppet environment", slog.String("environment", environment))
 
 	// Need to have case here later in future, when we migrate the endpoints in go-api
@@ -208,7 +221,7 @@ func RunOpenvox(cfg config.Config, opts OpenvoxRun) error {
 //  2. the environment the API resolved for this certname: the pinned override, or the latest
 //     linuxaid release.
 //  3. the default environment, when the flag is unset and the API cannot be reached.
-func resolveOpenvoxEnvironment(obmondoAPI api.ObmondoClient, certname, flagEnvironment string, opensource bool) string {
+func resolveOpenvoxEnvironment(obmondoAPI api.ObmondoClient, certname, flagEnvironment string, opensource bool, metricsDir string) string {
 	if flagEnvironment != "" {
 		slog.Info("using the environment given on the command line", slog.String("environment", flagEnvironment))
 		return flagEnvironment
@@ -218,18 +231,58 @@ func resolveOpenvoxEnvironment(obmondoAPI api.ObmondoClient, certname, flagEnvir
 		return constant.DefaultOpenvoxEnv
 	}
 
-	environment, err := obmondoAPI.GetServerEnvironment(certname)
+	environment, err := fetchServerEnvironment(obmondoAPI, certname)
+	environmentMetric{dir: metricsDir, command: commandRunOpenvox}.write(err != nil)
 	if err != nil {
 		slog.Warn("could not fetch the environment from Obmondo, falling back to the default",
 			slog.Any("error", err), slog.String("environment", constant.DefaultOpenvoxEnv))
 		return constant.DefaultOpenvoxEnv
 	}
 
-	if environment == "" {
-		slog.Warn("Obmondo returned no environment, falling back to the default",
-			slog.String("environment", constant.DefaultOpenvoxEnv))
-		return constant.DefaultOpenvoxEnv
+	return environment
+}
+
+// fetchServerEnvironment asks Obmondo for the puppet environment of the node. Obmondo answers an
+// empty environment when it cannot decide one, which counts as a failure the same as a failed call.
+func fetchServerEnvironment(obmondoAPI api.ObmondoClient, certname string) (string, error) {
+	environment, err := obmondoAPI.GetServerEnvironment(certname)
+	if err == nil && environment == "" {
+		err = errors.New("obmondo resolved no puppet environment")
+	}
+	if err != nil {
+		return "", err
 	}
 
-	return environment
+	return environment, nil
+}
+
+// environmentMetric reports, per command, whether the last run could get what it needs from
+// Obmondo. Without it the failure is silent: system-update gives the run up and run-openvox falls
+// back to the default environment, both with exit 0. Each command has its own file, so a
+// run-openvox that succeeds minutes later does not clear what a system-update reported.
+type environmentMetric struct {
+	dir     string
+	command string
+}
+
+// write is best-effort: a run must not fail over a metric. Without a directory nothing is written,
+// as on nodes where LinuxAid runs no node_exporter.
+func (m environmentMetric) write(failed bool) {
+	if m.dir == "" {
+		return
+	}
+
+	gauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: environmentMetricName, Help: environmentMetricHelp}, []string{environmentMetricCommandLabel})
+	value := 0.0
+	if failed {
+		value = 1
+	}
+	gauge.WithLabelValues(m.command).Set(value)
+
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(gauge)
+	file := filepath.Join(m.dir, fmt.Sprintf(environmentMetricFilePattern, m.command))
+	if err := prometheus.WriteToTextfile(file, registry); err != nil {
+		slog.Warn("failed to write the environment metric", slog.String("file", file), slog.String("error", err.Error()))
+	}
 }

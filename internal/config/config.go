@@ -15,6 +15,8 @@ type Config struct {
 	NoReboot            bool
 	SkipOpenvox         bool
 	SecurityExporterURL string
+	// TextfileCollectorDir is where metrics for node_exporter are written; empty writes none.
+	TextfileCollectorDir string
 	// Opensource is true on nodes set up without an Obmondo token, which the API rejects.
 	Opensource bool
 }
@@ -23,13 +25,14 @@ type Config struct {
 // resolving it needs the machine's certificates, which is the certs package's job.
 func Load() Config {
 	return Config{
-		Debug:               IsDebug(),
-		Certname:            GetCertname(),
-		OpenvoxServer:       GetOpenvoxServer(),
-		NoReboot:            NoReboot(),
-		SkipOpenvox:         ShouldSkipOpenvox(),
-		SecurityExporterURL: GetSecurityExporterURL(),
-		Opensource:          IsOpensourceMode(),
+		Debug:                IsDebug(),
+		Certname:             GetCertname(),
+		OpenvoxServer:        GetOpenvoxServer(),
+		NoReboot:             NoReboot(),
+		SkipOpenvox:          ShouldSkipOpenvox(),
+		SecurityExporterURL:  GetSecurityExporterURL(),
+		TextfileCollectorDir: GetTextfileCollectorDir(),
+		Opensource:           IsOpensourceMode(),
 	}
 }
 
@@ -70,6 +73,11 @@ func ShouldSkipOpenvox() bool {
 func GetSecurityExporterURL() string {
 	initIfNil()
 	return viperConfig.GetString(constant.CobraFlagSecurityExporterURL)
+}
+
+func GetTextfileCollectorDir() string {
+	initIfNil()
+	return viperConfig.GetString(constant.CobraFlagTextfileCollectorDir)
 }
 
 func GetViperInstance() *viper.Viper {

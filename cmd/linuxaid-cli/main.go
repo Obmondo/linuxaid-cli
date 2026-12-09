@@ -60,16 +60,19 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&debugFlag, constant.CobraFlagDebug, false, "Enable debug logs")
 	rootCmd.PersistentFlags().StringVar(&certnameFlag, constant.CobraFlagCertname, "", "Certificate name (required)")
 	rootCmd.PersistentFlags().StringVar(&openvoxServerFlag, constant.CobraFlagOpenvoxServer, "", "Puppet server hostname (overrides customer settings)")
+	rootCmd.PersistentFlags().String(constant.CobraFlagTextfileCollectorDir, "", "node_exporter textfile collector directory to write metrics to (none are written when empty)")
 
 	// Bind flags to viper
 	v.BindPFlag(constant.CobraFlagDebug, rootCmd.PersistentFlags().Lookup(constant.CobraFlagDebug))
 	v.BindPFlag(constant.CobraFlagCertname, rootCmd.PersistentFlags().Lookup(constant.CobraFlagCertname))
 	v.BindPFlag(constant.CobraFlagOpenvoxServer, rootCmd.PersistentFlags().Lookup(constant.CobraFlagOpenvoxServer))
+	v.BindPFlag(constant.CobraFlagTextfileCollectorDir, rootCmd.PersistentFlags().Lookup(constant.CobraFlagTextfileCollectorDir))
 
 	// Bind environment variables
 	v.BindEnv(constant.CobraFlagDebug)
 	v.BindEnv(constant.CobraFlagCertname)
 	v.BindEnv(constant.CobraFlagOpenvoxServer, "PUPPET_SERVER")
+	v.BindEnv(constant.CobraFlagTextfileCollectorDir, "TEXTFILE_COLLECTOR_DIR")
 
 }
 

@@ -71,6 +71,9 @@ const (
 	CobraFlagEnvironmentPath     = "environmentpath"
 	CobraFlagHieraConfig         = "hiera-config"
 	CobraFlagSecurityExporterURL = "security-exporter-url"
+	// CobraFlagTextfileCollectorDir is the node_exporter textfile collector directory. LinuxAid
+	// configures node_exporter, so it passes the directory rather than the cli guessing it.
+	CobraFlagTextfileCollectorDir = "textfile-collector-dir"
 
 	ObmondoEnv = "OBMONDO_ENV"
 )

@@ -91,6 +91,7 @@ These flags are available for both `linuxaid-install` and `linuxaid-cli`:
 
 - `--certname` / `CERTNAME` - Certificate name (defaults to the machine's FQDN)
 - `--debug` / `DEBUG` - Enable debug logging
+- `--textfile-collector-dir` / `TEXTFILE_COLLECTOR_DIR` - (`linuxaid-cli` only) node_exporter textfile collector directory, as LinuxAid configures it. Metrics are written there; none are written when it is empty
 - `--puppet-server` / `PUPPET_SERVER` - Puppet server hostname (for `linuxaid-install`, required when no `TOKEN` is set, unless `--masterless`; for `linuxaid-cli`, overrides the customer settings)
 
 ## `linuxaid-install` Specific Flags
@@ -108,8 +109,15 @@ These flags are available for both `linuxaid-install` and `linuxaid-cli`:
 
 The Openvox environment for the run is not a flag: an automatic service window pins the Linuxaid
 tag its update cycle runs with, and the update uses that tag so every server in the group updates
-to the same release. Adhoc windows pin no tag, so those runs use the environment set for the server
-in Obmondo, falling back to `master` when the API cannot be reached.
+to the same release. A window that pins no tag uses the environment set for the server in Obmondo;
+when the API cannot answer it, the update is skipped and the next run inside the window asks again.
+
+Both commands write `obmondo_environment_fetch_failed{command="..."}` to
+`obmondo_environment_<command>.prom` under `--textfile-collector-dir` on every run, because giving a
+run up and falling back to `master` both exit 0. For `system-update` it is 1 when the run was given
+up because Obmondo could not be asked for the service window or the environment, and 0 on any run
+that got its answers, with or without an open window. For `run-openvox` it is 1 when the run fell
+back to `master`.
 
 ### run-openvox
 

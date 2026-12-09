@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,129 @@ type emptyEnvironmentClient struct {
 
 func (*emptyEnvironmentClient) GetServerEnvironment(_ string) (string, error) {
 	return "", nil
+}
+
+// windowClient answers the service window poll with a fixed window or error, and the environment
+// request with a fixed environment or error.
+type windowClient struct {
+	api.ObmondoClient
+	window         *api.ServiceWindow
+	windowErr      error
+	environment    string
+	environmentErr error
+}
+
+func (c *windowClient) GetServiceWindowStatus() (*api.ServiceWindow, error) {
+	return c.window, c.windowErr
+}
+
+func (c *windowClient) GetServerEnvironment(_ string) (string, error) {
+	return c.environment, c.environmentErr
+}
+
+func readEnvironmentMetric(t *testing.T, dir, command string) string {
+	t.Helper()
+
+	written, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf(environmentMetricFilePattern, command)))
+	if err != nil {
+		t.Fatalf("metric file not written: %v", err)
+	}
+	for _, line := range strings.Split(string(written), "\n") {
+		if sample, found := strings.CutPrefix(line, fmt.Sprintf("%s{%s=%q} ", environmentMetricName, environmentMetricCommandLabel, command)); found {
+			return sample
+		}
+	}
+	t.Fatalf("no sample for %s in %q", command, written)
+
+	return ""
+}
+
+func TestSystemUpdatePreflight(t *testing.T) {
+	openWindow := func(tag string) *api.ServiceWindow {
+		return &api.ServiceWindow{IsWindowOpen: true, DoesWindowExist: true, WindowType: "adhoc", Timezone: "UTC", Linux: &api.LinuxWindowDetails{LinuxAidTag: tag}}
+	}
+	unreachable := errors.New("api is unreachable")
+
+	tests := []struct {
+		name            string
+		client          *windowClient
+		runOpenvox      bool
+		wantProceed     bool
+		wantEnvironment string
+		wantMetric      string
+	}{
+		{name: "the window poll fails: give up and report it", client: &windowClient{windowErr: unreachable}, runOpenvox: true, wantMetric: "1"},
+		{name: "no window is open: give up, nothing to report", client: &windowClient{window: &api.ServiceWindow{}}, runOpenvox: true, wantMetric: "0"},
+		{name: "the environment request fails: give up and report it", client: &windowClient{window: openWindow(""), environmentErr: unreachable}, runOpenvox: true, wantMetric: "1"},
+		{name: "obmondo resolves no environment: give up and report it", client: &windowClient{window: openWindow("")}, runOpenvox: true, wantMetric: "1"},
+		{name: "obmondo answers the environment: go ahead", client: &windowClient{window: openWindow(""), environment: "v1_2_3"}, runOpenvox: true, wantProceed: true, wantEnvironment: "v1_2_3", wantMetric: "0"},
+		{name: "the window pins a tag: go ahead without asking", client: &windowClient{window: openWindow("v2.0.0"), environmentErr: unreachable}, runOpenvox: true, wantProceed: true, wantEnvironment: "v2_0_0", wantMetric: "0"},
+		{name: "openvox is not run: go ahead without an environment", client: &windowClient{window: openWindow(""), environmentErr: unreachable}, wantProceed: true, wantMetric: "0"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			_, environment, proceed := systemUpdatePreflight(test.client, config.Config{Certname: "node.customer", TextfileCollectorDir: dir}, test.runOpenvox)
+			if proceed != test.wantProceed || environment != test.wantEnvironment {
+				t.Errorf("expected proceed=%v environment=%q, got proceed=%v environment=%q", test.wantProceed, test.wantEnvironment, proceed, environment)
+			}
+			if metric := readEnvironmentMetric(t, dir, commandSystemUpdate); metric != test.wantMetric {
+				t.Errorf("expected the metric at %s, got %s", test.wantMetric, metric)
+			}
+		})
+	}
+}
+
+func TestSystemUpdateMetricClearsOnTheNextAnsweredRun(t *testing.T) {
+	cfg := config.Config{Certname: "node.customer", TextfileCollectorDir: t.TempDir()}
+
+	systemUpdatePreflight(&windowClient{windowErr: errors.New("api is unreachable")}, cfg, true)
+	if metric := readEnvironmentMetric(t, cfg.TextfileCollectorDir, commandSystemUpdate); metric != "1" {
+		t.Fatalf("expected the metric at 1 after a failed run, got %s", metric)
+	}
+
+	resolveOpenvoxEnvironment(&windowClient{environment: "v1_2_3"}, cfg.Certname, "", false, cfg.TextfileCollectorDir)
+	if metric := readEnvironmentMetric(t, cfg.TextfileCollectorDir, commandSystemUpdate); metric != "1" {
+		t.Fatalf("a run-openvox that got its answer cleared the system-update metric")
+	}
+
+	systemUpdatePreflight(&windowClient{window: &api.ServiceWindow{}}, cfg, true)
+	if metric := readEnvironmentMetric(t, cfg.TextfileCollectorDir, commandSystemUpdate); metric != "0" {
+		t.Errorf("expected the metric back at 0 once obmondo answers, got %s", metric)
+	}
+}
+
+func TestRunOpenvoxEnvironmentMetric(t *testing.T) {
+	tests := []struct {
+		name       string
+		client     api.ObmondoClient
+		wantMetric string
+	}{
+		{name: "an answered environment", client: &windowClient{environment: "v1_2_3"}, wantMetric: "0"},
+		{name: "an unreachable api", client: &failingEnvironmentClient{}, wantMetric: "1"},
+		{name: "an unresolved environment", client: &emptyEnvironmentClient{}, wantMetric: "1"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			resolveOpenvoxEnvironment(test.client, "node.customer", "", false, dir)
+			if metric := readEnvironmentMetric(t, dir, commandRunOpenvox); metric != test.wantMetric {
+				t.Errorf("expected the metric at %s, got %s", test.wantMetric, metric)
+			}
+		})
+	}
+}
+
+func TestNoMetricWithoutCollectorDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	systemUpdatePreflight(&windowClient{windowErr: errors.New("api is unreachable")}, config.Config{Certname: "node.customer"}, true)
+	resolveOpenvoxEnvironment(&failingEnvironmentClient{}, "node.customer", "", false, "")
+
+	if files, _ := os.ReadDir("."); len(files) != 0 {
+		t.Errorf("expected no metric file without a collector directory, found %d", len(files))
+	}
 }
 
 func TestResolveOpenvoxEnvironment(t *testing.T) {
@@ -74,7 +198,7 @@ func TestResolveOpenvoxEnvironment(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			environment := resolveOpenvoxEnvironment(test.client, certname, test.flagValue, test.opensource)
+			environment := resolveOpenvoxEnvironment(test.client, certname, test.flagValue, test.opensource, "")
 			if environment != test.expected {
 				t.Errorf("expected environment %q, got %q", test.expected, environment)
 			}
@@ -241,6 +365,7 @@ func TestResolveSystemUpdateEnvironment(t *testing.T) {
 		client        api.ObmondoClient
 		opensource    bool
 		expected      string
+		wantErr       bool
 	}{
 		{
 			name:          "an automatic window pins the environment for the run",
@@ -275,10 +400,16 @@ func TestResolveSystemUpdateEnvironment(t *testing.T) {
 			expected:      constant.DefaultOpenvoxEnv,
 		},
 		{
-			name:          "an unreachable API falls back to the default environment",
+			name:          "an unreachable API skips the update instead of using the default environment",
 			serviceWindow: automaticWindow(""),
 			client:        &failingEnvironmentClient{},
-			expected:      constant.DefaultOpenvoxEnv,
+			wantErr:       true,
+		},
+		{
+			name:          "an unresolved environment skips the update instead of using the default environment",
+			serviceWindow: automaticWindow(""),
+			client:        &emptyEnvironmentClient{},
+			wantErr:       true,
 		},
 		{
 			name:          "no window at all falls back to the API",
@@ -290,7 +421,16 @@ func TestResolveSystemUpdateEnvironment(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			environment := resolveSystemUpdateEnvironment(test.client, certname, test.serviceWindow, test.opensource)
+			environment, err := resolveSystemUpdateEnvironment(test.client, certname, test.serviceWindow, test.opensource)
+			if test.wantErr {
+				if err == nil {
+					t.Errorf("expected an error, got environment %q", environment)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			if environment != test.expected {
 				t.Errorf("expected environment %q, got %q", test.expected, environment)
 			}
