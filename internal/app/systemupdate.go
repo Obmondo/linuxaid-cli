@@ -1,10 +1,13 @@
 package app
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 
 	api "gitea.obmondo.com/EnableIT/linuxaid-cli/internal/obmondo"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/shell"
@@ -169,6 +172,78 @@ func resolveSystemUpdateEnvironment(obmondoAPI api.ObmondoClient, certname strin
 	return resolveOpenvoxEnvironment(obmondoAPI, certname, "", opensource)
 }
 
+// checkReboot is system.CheckReboot; tests swap it to simulate a failed check.
+var checkReboot = system.CheckReboot
+
+// ValidateSystemUpdateConfig rejects flag combinations before the run starts. It works on the
+// resolved config, so RESULT_FILE from the environment counts like --result-file (cobra's
+// MarkFlagsRequiredTogether only sees flags).
+func ValidateSystemUpdateConfig(cfg config.Config) error {
+	switch {
+	case cfg.AgentControlled && cfg.ResultFile == "":
+		return errors.New("--agent-controlled needs --result-file (or RESULT_FILE)")
+	case !cfg.AgentControlled && cfg.ResultFile != "":
+		return errors.New("--result-file is only used with --agent-controlled")
+	}
+	return nil
+}
+
+// runAgentControlled updates the packages for kubeaid-agent and writes whether the node needs a
+// reboot to resultFile as system.RebootCheck JSON. It never reboots and takes no Obmondo
+// client, so it cannot check or close a service window.
+//
+// kubeaid-agent marks a node failed on any non-zero exit, so only a failure that leaves the
+// packages not upgraded returns an error (and writes no result). Once the upgrade succeeded, a
+// failed cache cleanup or reboot check is logged as a warning and the result is still written:
+// the cleanup failure is ignored, and a failed reboot check reports a reboot as needed.
+func runAgentControlled(runner shell.Runner, cmds system.CertificateManagerCommands, distribution, resultFile string) error {
+	if resultFile == "" {
+		return errors.New("--result-file is required with --agent-controlled")
+	}
+
+	slog.Info("agent-controlled system-update: packages only, no reboot", slog.String("result_file", resultFile))
+
+	// No separate cmds.UpdateRepositoryList here: on Debian it is a plain `apt update` without a
+	// lock timeout, and UpdateSystem refreshes the lists itself (with the timeout) before upgrading.
+
+	if err := cmds.CheckAndInstallCaCertificates(); err != nil {
+		return fmt.Errorf("unable to check if ca certs are installed: %w", err)
+	}
+
+	if err := system.UpdateSystem(runner, distribution); err != nil {
+		if !errors.Is(err, system.ErrPostUpgradeCleanup) {
+			return fmt.Errorf("unable to update system: %w", err)
+		}
+		slog.Warn("packages upgraded, but the cleanup afterwards failed", slog.Any("error", err))
+	}
+
+	check, err := checkReboot(runner, distribution)
+	if err != nil {
+		slog.Warn("packages upgraded, but the reboot check failed; reporting a reboot as needed",
+			slog.Any("error", err))
+		check = system.RebootCheck{Required: true, Reason: system.RebootReasonUnknown}
+	}
+
+	result, err := json.Marshal(check)
+	if err != nil {
+		return fmt.Errorf("encoding the result: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(resultFile), 0o755); err != nil { //nolint:mnd
+		return fmt.Errorf("creating the result directory: %w", err)
+	}
+	if err := os.WriteFile(resultFile, result, 0o644); err != nil { //nolint:gosec,mnd // read back by the update pod
+		return fmt.Errorf("writing the result file: %w", err)
+	}
+
+	slog.Info("agent-controlled system-update finished",
+		slog.Bool("reboot_required", check.Required),
+		slog.String("reason", check.Reason),
+		slog.String("running_kernel", check.RunningKernel),
+		slog.String("installed_kernel", check.InstalledKernel))
+
+	return nil
+}
+
 // SystemUpdate runs the update workflow. A returned error means the run failed in a way the
 // caller should surface as a non-zero exit; the paths that give up quietly return nil on purpose,
 // so systemd does not mark the unit failed for an inactive window or an unreachable API.
@@ -197,6 +272,12 @@ func SystemUpdate(cfg config.Config) error {
 	}
 
 	slog.Info("starting system-update")
+
+	// kubeaid-agent owns the service window and the node's reboot, so branch off before any
+	// Obmondo API call, OpenVox run or reboot logic.
+	if cfg.AgentControlled {
+		return runAgentControlled(runner, cmds, os.Getenv("ID"), cfg.ResultFile)
+	}
 
 	// check if agent disable file exists
 	openvoxInitiallyEnabled := true
