@@ -21,9 +21,6 @@ import (
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/system"
 )
 
-// puppetBinary is where the openvox agent package installs puppet.
-const puppetBinary = "/opt/puppetlabs/bin/puppet"
-
 func compatibilityCheck(runner shell.Runner) error {
 	// Sanity check
 	if err := system.LoadOSReleaseEnv(); err != nil {
@@ -253,7 +250,7 @@ func InstallMasterless(cfg config.Config) error {
 // installAgentIfMissing installs the openvox agent unless it is already installed, and stops its
 // service: a masterless node runs puppet itself.
 func installAgentIfMissing(provisioner *provisioner.Provisioner, puppetService *puppet.Service, runner shell.Runner) error {
-	if _, err := os.Stat(puppetBinary); err == nil {
+	if puppetBinary, found := puppet.Binary(); found {
 		slog.Info("openvox agent is already installed", slog.String("puppet", puppetBinary))
 		return nil
 	}
@@ -264,9 +261,13 @@ func installAgentIfMissing(provisioner *provisioner.Provisioner, puppetService *
 	}
 
 	// Only the puppet service: DisableAgentService also turns off unattended-upgrades, which a
-	// node that puppet does not enforce yet still needs for its security updates.
-	if result := runner.Quiet(puppetBinary + " resource service puppet ensure=stopped enable=false"); result.Err != nil {
-		return fmt.Errorf("failed to disable the puppet service: %w", result.Err)
+	// node that puppet does not enforce yet still needs for its security updates. The openvox gem
+	// TurrisOS installs ships no puppet service, so there is none to stop.
+	if os.Getenv("ID") != system.ConstDistributionNameTurrisOS {
+		puppetBinary, _ := puppet.Binary()
+		if result := runner.Quiet(puppetBinary + " resource service puppet ensure=stopped enable=false"); result.Err != nil {
+			return fmt.Errorf("failed to disable the puppet service: %w", result.Err)
+		}
 	}
 
 	return puppetService.FacterNewSetup()
