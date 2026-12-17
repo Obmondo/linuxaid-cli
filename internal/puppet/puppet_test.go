@@ -2,6 +2,9 @@ package puppet
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/config"
@@ -49,4 +52,83 @@ func TestRunAgentOnOpensourceNodesReturnsPuppetsExitCode(t *testing.T) {
 	if !recorder.Ran(command) {
 		t.Errorf("expected the run to happen locally, ran %v", recorder.Commands())
 	}
+}
+
+// useConfigPath points puppet.conf into a fresh directory that does not exist yet, as on TurrisOS,
+// where the openvox gem does not create /etc/puppetlabs/puppet.
+func useConfigPath(t *testing.T) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "etc", "puppetlabs", "puppet", "puppet.conf")
+	previous := configPath
+	configPath = path
+	t.Cleanup(func() { configPath = previous })
+
+	return path
+}
+
+func assertConfig(t *testing.T, path, want string) {
+	t.Helper()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("expected puppet.conf to be written: %v", err)
+	}
+
+	if mode := info.Mode(); mode != 0o644 {
+		t.Errorf("expected puppet.conf to have mode 0644, got %v", mode)
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("could not read puppet.conf: %v", err)
+	}
+
+	if !strings.Contains(string(content), want) {
+		t.Errorf("expected puppet.conf to contain %q, got %q", want, content)
+	}
+}
+
+func TestConfigureAgentCreatesTheConfigDirectory(t *testing.T) {
+	path := useConfigPath(t)
+	service := NewService(nil, &shelltest.Recorder{}, config.Config{
+		Certname:      "turris-node.example",
+		OpenvoxServer: "https://example.puppet.obmondo.com",
+		Opensource:    true,
+	})
+
+	if err := service.ConfigureAgent(); err != nil {
+		t.Fatalf("expected ConfigureAgent to succeed, got %v", err)
+	}
+
+	assertConfig(t, path, "server = example.puppet.obmondo.com\ncertname = turris-node.example\n")
+}
+
+func TestConfigureMasterlessCreatesTheConfigDirectory(t *testing.T) {
+	path := useConfigPath(t)
+	service := NewService(nil, &shelltest.Recorder{}, config.Config{Certname: "turris-node.example", Opensource: true})
+
+	if err := service.ConfigureMasterless(); err != nil {
+		t.Fatalf("expected ConfigureMasterless to succeed, got %v", err)
+	}
+
+	assertConfig(t, path, "certname = turris-node.example\n")
+}
+
+func TestWriteConfigRepairsTheModeOfAnExistingFile(t *testing.T) {
+	path := useConfigPath(t)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// the mode older installers gave puppet.conf: os.FileMode(os.O_TRUNC|os.O_CREATE)
+	if err := os.WriteFile(path, []byte("old"), os.FileMode(os.O_TRUNC|os.O_CREATE)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeConfig(path, "[main]\n"); err != nil {
+		t.Fatalf("expected writeConfig to succeed, got %v", err)
+	}
+
+	assertConfig(t, path, "[main]\n")
 }

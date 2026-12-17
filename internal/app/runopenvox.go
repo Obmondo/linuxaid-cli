@@ -60,9 +60,10 @@ func runPuppet(runner shell.Runner, puppetCmd string) error {
 // or applying changes when enforce is set.
 func runOpenvoxAgent(runner shell.Runner, cfg config.Config, environment, tags string, enforce bool) error {
 	// Report-only by default; enforce applies changes and asks for detailed exit codes.
-	agentCmd := "/opt/puppetlabs/bin/puppet agent -t --noop"
+	puppetBinary, _ := puppet.Binary()
+	agentCmd := puppetBinary + " agent -t --noop"
 	if enforce {
-		agentCmd = "/opt/puppetlabs/bin/puppet agent -t --no-noop --detailed-exitcodes"
+		agentCmd = puppetBinary + " agent -t --no-noop --detailed-exitcodes"
 	}
 	// The agent decides the environment: the ENC no longer sends one, and puppet.conf no longer
 	// pins one, so an environment missing here would leave the run on puppet's own default.
@@ -95,8 +96,9 @@ func applyOpenvox(runner shell.Runner, enforce bool, environmentPath, environmen
 		return fmt.Errorf("site.pp not found at %s, is the control-repo cloned: %w", sitePP, err)
 	}
 
+	puppetBinary, _ := puppet.Binary()
 	args := []string{
-		"/opt/puppetlabs/bin/puppet", "apply",
+		puppetBinary, "apply",
 		"--detailed-exitcodes",
 		"--environmentpath", environmentPath,
 		"--environment", environment,

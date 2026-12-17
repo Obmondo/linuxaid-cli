@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"time"
 
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/config"
@@ -19,6 +21,27 @@ import (
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/system"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/webtee"
 )
+
+// aioBinary is where the openvox agent package installs puppet.
+const aioBinary = "/opt/puppetlabs/bin/puppet"
+
+// configPath is the puppet.conf the installer writes; a variable only so tests can point it elsewhere.
+var configPath = constant.PuppetConfig
+
+// Binary returns the puppet executable: the agent package's, or else the one on PATH, where the
+// openvox gem puts it on TurrisOS. found is false when there is neither, and path is then the
+// package's, so a caller that runs it anyway fails with a path worth reading.
+func Binary() (path string, found bool) {
+	if _, err := os.Stat(aioBinary); err == nil {
+		return aioBinary, true
+	}
+
+	if path, err := exec.LookPath("puppet"); err == nil {
+		return path, true
+	}
+
+	return aioBinary, false
+}
 
 type Service struct {
 	runner        shell.Runner
@@ -181,10 +204,10 @@ noop = true
 		server = parsed.Hostname()
 	}
 	content := fmt.Sprintf(cfg, server, s.certName)
-	if err := os.WriteFile(constant.PuppetConfig, []byte(content), os.FileMode(os.O_TRUNC|os.O_CREATE)); err != nil {
+	if err := writeConfig(configPath, content); err != nil {
 		//nolint:errcheck // a diagnostic echo failing must not mask the real error
 		_ = s.RunLogged(fmt.Sprintf("echo failed to configure puppet: %s", err))
-		return fmt.Errorf("could not write %s: %w", constant.PuppetConfig, err)
+		return err
 	}
 
 	return nil
@@ -195,9 +218,48 @@ noop = true
 func (s *Service) ConfigureMasterless() error {
 	content := fmt.Sprintf("[main]\ncertname = %s\nreport = true\n", s.certName)
 
+	return writeConfig(configPath, content)
+}
+
+// writeConfig writes puppet.conf, creating its directory first: the agent packages ship
+// /etc/puppetlabs/puppet, but the openvox gem TurrisOS installs does not. It writes a temporary
+// file and renames it into place, so puppet never reads half a file and the result has mode 0644
+// whatever the umask or the mode of the file it replaces, such as the mode 1100 older installers
+// gave puppet.conf.
+func writeConfig(path, content string) (err error) {
 	// nolint: mnd
-	if err := os.WriteFile(constant.PuppetConfig, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("could not write %s: %w", constant.PuppetConfig, err)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("could not create the directory for %s: %w", path, err)
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return fmt.Errorf("could not write %s: %w", path, err)
+	}
+	defer func() {
+		if err != nil {
+			//nolint:errcheck // the write already failed; a leftover temporary file is the lesser problem
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+
+	if _, err := tmp.WriteString(content); err != nil {
+		//nolint:errcheck // the write error is the one worth returning
+		_ = tmp.Close()
+		return fmt.Errorf("could not write %s: %w", path, err)
+	}
+
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("could not write %s: %w", path, err)
+	}
+
+	// nolint: mnd
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return fmt.Errorf("could not set the mode of %s: %w", path, err)
+	}
+
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("could not write %s: %w", path, err)
 	}
 
 	return nil
