@@ -1,7 +1,6 @@
 package puppet
 
 import (
-	"os"
 	"slices"
 
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/constant"
@@ -31,5 +30,5 @@ func Succeeded(exitCode int) bool {
 		return true
 	}
 
-	return os.Getenv("ID") == system.ConstDistributionNameTurrisOS && exitCode == ExitResourcesFailed
+	return system.OSRelease("ID") == system.ConstDistributionNameTurrisOS && exitCode == ExitResourcesFailed
 }

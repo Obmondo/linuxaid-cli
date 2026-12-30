@@ -173,7 +173,7 @@ func resolveSystemUpdateEnvironment(obmondoAPI api.ObmondoClient, certname strin
 // caller should surface as a non-zero exit; the paths that give up quietly return nil on purpose,
 // so systemd does not mark the unit failed for an inactive window or an unreachable API.
 func SystemUpdate(cfg config.Config) error {
-	if err := system.LoadOSReleaseEnv(); err != nil {
+	if err := system.LoadOSRelease(); err != nil {
 		return err
 	}
 
@@ -185,7 +185,7 @@ func SystemUpdate(cfg config.Config) error {
 		return err
 	}
 
-	if err := system.RequireOSNameEnv(); err != nil {
+	if err := system.RequireOSName(); err != nil {
 		return err
 	}
 
@@ -264,9 +264,9 @@ func SystemUpdate(cfg config.Config) error {
 		defer cleanup(puppetService)
 	}
 
-	distribution, distIDExists := os.LookupEnv("ID")
+	distribution, distIDExists := system.LookupOSRelease("ID")
 	if !distIDExists {
-		slog.Error("env variable ID not set")
+		slog.Error("ID not set in /etc/os-release")
 		return nil
 	}
 

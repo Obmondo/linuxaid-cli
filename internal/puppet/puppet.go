@@ -96,7 +96,7 @@ func (s *Service) EnableAgent() error {
 // Disable puppet-agent service (sanity-check)
 func (s *Service) DisableAgentService() error {
 	// There is no init script named unattended-upgrades, and puppet in /etc/init.d/ in TurrisOS system
-	if os.Getenv("ID") != system.ConstDistributionNameTurrisOS {
+	if system.OSRelease("ID") != system.ConstDistributionNameTurrisOS {
 		// Disable unattended-upgrades so puppet-agent package does not update
 		if err := s.RunLogged("puppet resource service unattended-upgrades ensure=stopped enable=false"); err != nil {
 			return err

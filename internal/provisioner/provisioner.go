@@ -3,7 +3,6 @@ package provisioner
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 
@@ -35,7 +34,7 @@ func NewService(apiClient api.ObmondoClient, puppet *puppet.Service) *Provisione
 }
 
 func (s *Provisioner) ProvisionPuppet() error {
-	switch os.Getenv("ID") {
+	switch system.OSRelease("ID") {
 	case system.ConstDistributionNameUbuntu, system.ConstDistributionNameDebian:
 		if err := s.provisionForDebian(); err != nil {
 			return fmt.Errorf("failed to install puppet: %w", err)
@@ -61,11 +60,11 @@ func (s *Provisioner) ProvisionPuppet() error {
 
 // provisionForDebian installs puppet-agent on Ubuntu/Debian systems
 func (s *Provisioner) provisionForDebian() error {
-	if err := system.RequireUbuntuCodeNameEnv(); err != nil {
+	if err := system.RequireUbuntuCodeName(); err != nil {
 		return err
 	}
 
-	codeName := os.Getenv("UBUNTU_CODENAME")
+	codeName := system.OSRelease("UBUNTU_CODENAME")
 	if err := s.puppet.RunLogged("apt update"); err != nil {
 		return err
 	}

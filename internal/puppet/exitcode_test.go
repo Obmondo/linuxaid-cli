@@ -24,7 +24,7 @@ func TestSucceeded(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("ID", test.osID)
+			system.SetOSReleaseForTest(t, map[string]string{"ID": test.osID})
 
 			if got := Succeeded(test.exitCode); got != test.expected {
 				t.Errorf("expected %v for exit code %d, got %v", test.expected, test.exitCode, got)

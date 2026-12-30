@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/shell"
@@ -44,7 +43,7 @@ type CertificateManagerCommands struct {
 }
 
 func GetMajorRelease() string {
-	osVersion, _, _ := strings.Cut(os.Getenv("VERSION_ID"), ".")
+	osVersion, _, _ := strings.Cut(OSRelease("VERSION_ID"), ".")
 	return osVersion
 }
 
@@ -65,7 +64,7 @@ func IsSupportedOS(runner shell.Runner) (CertificateManagerCommands, error) {
 // 2. command to check if CA certificates are installed
 // 3. command to install CA certificates
 func getCommandsForInstallingCACertificates() (CertificateManagerCommands, error) {
-	switch os.Getenv("ID") {
+	switch OSRelease("ID") {
 	case ConstDistributionNameUbuntu, ConstDistributionNameDebian:
 		return CertificateManagerCommands{
 			updateRepoListCmd:        constDistributionDebianUpdateRepoListCmd,
