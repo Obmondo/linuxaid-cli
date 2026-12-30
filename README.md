@@ -119,6 +119,9 @@ in Obmondo, falling back to `master` when the API cannot be reached.
 - `--tag` - Restrict this run to the given openvox tags (comma-separated), mapping to `puppet agent
   --tags`. Without it the agent applies the full catalog
 
+On nodes where LinuxAid installed `/usr/sbin/turris-dns-repair` (TurrisOS routers), the run first
+checks that DNS works. If not, it runs that script and waits up to 30 seconds for DNS to return.
+
 ## Project Layout
 
 ```
@@ -129,6 +132,7 @@ internal/system/         the host itself: os-release, apt/yum/zypper, kernel and
 internal/shell/          the one place commands are run; shelltest provides a Runner for tests
 internal/puppet/         openvox agent lifecycle
 internal/obmondo/        Obmondo API client
+internal/dnsrepair/      DNS check and repair before a run, on nodes with the repair script
 internal/certs/          certname and customer id resolution
 internal/config/         the Config for a run, assembled from flags and environment
 internal/{disk,httpx,logger,prettyfmt,progress,provisioner,security,webtee}/

@@ -13,6 +13,7 @@ import (
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/checkconnectivity"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/config"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/constant"
+	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/dnsrepair"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/puppet"
 )
 
@@ -127,6 +128,9 @@ func RunOpenvox(cfg config.Config, opts OpenvoxRun) error {
 	if err := puppet.LoadPuppetEnv(); err != nil {
 		return err
 	}
+
+	// Everything below needs DNS, and a run that aborts is not retried until the next schedule.
+	dnsrepair.Ensure(shell.New())
 
 	obmondoAPI := api.NewObmondoClient(api.GetObmondoURL(), false, cfg.Certname)
 

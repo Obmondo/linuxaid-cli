@@ -17,6 +17,9 @@ const (
 	// Obmondo token; linuxaid-cli skips Obmondo API calls when it exists.
 	OpensourceModeFile = "/etc/obmondo/opensource-mode"
 	PuppetPrivKeyPath  = "/etc/puppetlabs/puppet/ssl/private_keys"
+	// DNSRepairScript is installed by LinuxAid's common::network::dns, on TurrisOS only. It
+	// restores the DNS settings and restarts the resolver when lookups fail.
+	DNSRepairScript = "/usr/sbin/turris-dns-repair"
 
 	// Lock and Disabled
 	AgentDisabledLockFile           = "/opt/puppetlabs/puppet/cache/state/agent_disabled.lock"
