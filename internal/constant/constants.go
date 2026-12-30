@@ -17,6 +17,8 @@ const (
 	// Obmondo token; linuxaid-cli skips Obmondo API calls when it exists.
 	OpensourceModeFile = "/etc/obmondo/opensource-mode"
 	PuppetPrivKeyPath  = "/etc/puppetlabs/puppet/ssl/private_keys"
+	// SecurityScanStateFile remembers the security scan of this server until its cleanup.
+	SecurityScanStateFile = "/etc/obmondo/security-scan.json"
 
 	// Lock and Disabled
 	AgentDisabledLockFile           = "/opt/puppetlabs/puppet/cache/state/agent_disabled.lock"
@@ -71,6 +73,11 @@ const (
 	CobraFlagEnvironmentPath     = "environmentpath"
 	CobraFlagHieraConfig         = "hiera-config"
 	CobraFlagSecurityExporterURL = "security-exporter-url"
+	CobraFlagEmail               = "email"
+	CobraFlagCode                = "code"
+	CobraFlagContact             = "contact"
+	CobraFlagYes                 = "yes"
+	CobraFlagAPIURL              = "api-url"
 
 	ObmondoEnv = "OBMONDO_ENV"
 )

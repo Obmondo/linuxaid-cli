@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/config"
@@ -182,6 +183,22 @@ func (s *Service) WaitForAgent(timeoutSeconds int) {
 		}
 		time.Sleep(constant.SleepTime * time.Second)
 	}
+}
+
+// ServedByObmondo reports whether this node's puppet.conf names a puppetserver of Obmondo.
+func ServedByObmondo() bool {
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		return false
+	}
+	for line := range strings.Lines(string(raw)) {
+		key, value, _ := strings.Cut(line, "=")
+		if strings.TrimSpace(key) == "server" && strings.HasSuffix(strings.TrimSpace(value), ".obmondo.com") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Configure agent
