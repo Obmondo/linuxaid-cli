@@ -23,7 +23,7 @@ import (
 
 func compatibilityCheck(runner shell.Runner) error {
 	// Sanity check
-	if err := system.LoadOSReleaseEnv(); err != nil {
+	if err := system.LoadOSRelease(); err != nil {
 		return err
 	}
 
@@ -32,11 +32,11 @@ func compatibilityCheck(runner shell.Runner) error {
 	}
 
 	// Check required envs and OS
-	if err := system.RequireOSNameEnv(); err != nil {
+	if err := system.RequireOSName(); err != nil {
 		return err
 	}
 
-	if err := system.RequireOSVersionEnv(); err != nil {
+	if err := system.RequireOSVersion(); err != nil {
 		return err
 	}
 
@@ -263,7 +263,7 @@ func installAgentIfMissing(provisioner *provisioner.Provisioner, puppetService *
 	// Only the puppet service: DisableAgentService also turns off unattended-upgrades, which a
 	// node that puppet does not enforce yet still needs for its security updates. The openvox gem
 	// TurrisOS installs ships no puppet service, so there is none to stop.
-	if os.Getenv("ID") != system.ConstDistributionNameTurrisOS {
+	if system.OSRelease("ID") != system.ConstDistributionNameTurrisOS {
 		puppetBinary, _ := puppet.Binary()
 		if result := runner.Quiet(puppetBinary + " resource service puppet ensure=stopped enable=false"); result.Err != nil {
 			return fmt.Errorf("failed to disable the puppet service: %w", result.Err)
