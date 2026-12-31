@@ -54,6 +54,30 @@ func TestRunAgentOnOpensourceNodesReturnsPuppetsExitCode(t *testing.T) {
 	}
 }
 
+func TestServedByObmondo(t *testing.T) {
+	path := useConfigPath(t)
+	if ServedByObmondo() {
+		t.Error("a server without puppet is not served by Obmondo")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for content, want := range map[string]bool{
+		"[main]\nserver = customer.puppet.obmondo.com\ncertname = web01.customer\n": true,
+		"[agent]\n  server=puppet.obmondo.com\n":                                    true,
+		"[main]\nserver = puppet.example.com\n":                                     false,
+		"[main]\n# server = customer.puppet.obmondo.com\n":                          false,
+		"[main]\nserver = puppet.notobmondo.com\n":                                  false,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := ServedByObmondo(); got != want {
+			t.Errorf("ServedByObmondo() = %v, want %v with\n%s", got, want, content)
+		}
+	}
+}
+
 // useConfigPath points puppet.conf into a fresh directory that does not exist yet, as on TurrisOS,
 // where the openvox gem does not create /etc/puppetlabs/puppet.
 func useConfigPath(t *testing.T) string {

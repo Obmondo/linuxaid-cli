@@ -62,12 +62,14 @@ System management CLI for Puppet-managed nodes with commands for automated maint
 
 - `system-update` - Executes distribution-specific package updates with service window coordination
 - `run-openvox` - Runs Puppet agent with connectivity checks and status reporting
+- `security-scan` - Scans a server once for known vulnerabilities and weak configuration and mails the report; needs no Obmondo account
 
 **Usage:**
 
 ```bash
 linuxaid-cli system-update --certname web01.example --no-reboot
 linuxaid-cli run-openvox --certname web01.example
+linuxaid-cli security-scan
 ```
 
 ## Features
@@ -119,16 +121,49 @@ in Obmondo, falling back to `master` when the API cannot be reached.
 - `--tag` - Restrict this run to the given openvox tags (comma-separated), mapping to `puppet agent
   --tags`. Without it the agent applies the full catalog
 
+### security-scan
+
+Scans this server once and mails you what it found. It needs root, no Obmondo account, and Ubuntu, Debian,
+RHEL, AlmaLinux, Rocky Linux, Oracle Linux or SLES on amd64 or arm64.
+
+It asks for an email address, mails a code to it, and then installs the Wazuh agent. The agent sends the
+host name, the operating system, the installed packages and the results of the configuration checks to
+Obmondo, which stores them with your email address. It reads no logs, changes no settings and runs no
+commands for the server it reports to. Once the report is mailed the agent is stopped, but it stays
+installed until you remove it.
+
+```bash
+linuxaid-cli security-scan            # asks what it needs
+linuxaid-cli security-scan status     # wait for the report after the command was interrupted
+linuxaid-cli security-scan cleanup    # remove the agent
+```
+
+Without a terminal it takes two runs:
+
+```bash
+linuxaid-cli security-scan --yes --email admin@example.com
+linuxaid-cli security-scan --yes --code 123456
+```
+
+- `--email` - Address the code and the report are mailed to
+- `--code` - Code from the mail
+- `--contact` - Allow Obmondo to contact you about the results
+- `--yes` / `-y` - Do not ask for confirmation
+
+The scan refuses a server that has Wazuh installed already, and one that Obmondo manages. `cleanup` only
+removes the agent that the scan installed.
+
 ## Project Layout
 
 ```
 cmd/linuxaid-cli/        cobra wiring for the agent binary: flags, and the Config built from them
 cmd/linuxaid-install/    cobra wiring for the installer binary
-internal/app/            the three workflows: system-update, run-openvox, install
+internal/app/            the workflows: system-update, run-openvox, install, security-scan
 internal/system/         the host itself: os-release, apt/yum/zypper, kernel and reboot, root check
 internal/shell/          the one place commands are run; shelltest provides a Runner for tests
 internal/puppet/         openvox agent lifecycle
 internal/obmondo/        Obmondo API client
+internal/securityscan/   the Wazuh agent and the account-less API of security-scan
 internal/certs/          certname and customer id resolution
 internal/config/         the Config for a run, assembled from flags and environment
 internal/{disk,httpx,logger,prettyfmt,progress,provisioner,security,webtee}/
