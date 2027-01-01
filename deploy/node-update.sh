@@ -29,8 +29,10 @@ install -d -m 0755 "${HOST_BIN_DIR}" "$(dirname "${RESULT_FILE}")"
 install -m 0755 /usr/local/bin/linuxaid-cli "${HOST_BIN_DIR}/linuxaid-cli"
 rm -f "${RESULT_FILE}"
 
+# NEEDRESTART_SUSPEND: as in entrypoint.sh, keep Ubuntu's needrestart from restarting containerd,
+# the kubelet and other services on a node that is not drained.
 rc=0
-ns "${HOST_BIN_DIR}/linuxaid-cli" system-update \
+ns env NEEDRESTART_SUSPEND=1 "${HOST_BIN_DIR}/linuxaid-cli" system-update \
 	--agent-controlled \
 	--certname "${CERTNAME}" \
 	--result-file "${RESULT_FILE}" || rc=$?

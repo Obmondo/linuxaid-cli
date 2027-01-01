@@ -29,7 +29,7 @@ const (
 	constDistributionRHELCheckCACertificatesCmd    = "rpm -q ca-certificates openssl"
 	constDistributionOpenWRTCheckCACertificatesCmd = "opkg list-installed ca-certificates openssl"
 
-	constDistributionDebianInstallCACertificatesCmd  = "apt install -y ca-certificates"
+	constDistributionDebianInstallCACertificatesCmd  = "apt-get " + aptLockTimeout + " install -y ca-certificates"
 	constDistributionSLESInstallCACertificatesCmd    = "zypper install -y ca-certificates openssl ca-certificates-cacert ca-certificates-mozilla"
 	constDistributionRHELInstallCACertificatesCmd    = "yum install -y ca-certificates openssl"
 	constDistributionOpenWRTInstallCACertificatesCmd = "opkg install libopenssl openssl-util libopenssl-conf"

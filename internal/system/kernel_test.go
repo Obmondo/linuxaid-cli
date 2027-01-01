@@ -1,6 +1,7 @@
 package system
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -228,13 +229,13 @@ func TestUpdateDebianStopsWhenDpkgConfigureFails(t *testing.T) {
 	}
 }
 
-// TestUpdateSystemIgnoresUnknownDistribution keeps the existing behaviour: an unrecognised
-// distribution is logged and skipped rather than treated as a failure.
-func TestUpdateSystemIgnoresUnknownDistribution(t *testing.T) {
+// TestUpdateSystemRejectsUnknownDistribution: reporting success without having run anything would
+// record the host as updated.
+func TestUpdateSystemRejectsUnknownDistribution(t *testing.T) {
 	runner := &shelltest.Recorder{}
 
-	if err := UpdateSystem(runner, "plan9"); err != nil {
-		t.Errorf("expected an unknown distribution to be skipped, got %v", err)
+	if err := UpdateSystem(runner, "plan9"); !errors.Is(err, ErrUnknownDistribution) {
+		t.Errorf("expected ErrUnknownDistribution, got %v", err)
 	}
 
 	if len(runner.Commands()) != 0 {

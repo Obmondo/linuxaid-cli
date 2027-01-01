@@ -17,7 +17,7 @@ import (
 // agentControlledRunner returns a recorder and the distribution commands for an Ubuntu host.
 func agentControlledRunner(t *testing.T, results map[string]shell.Result) (*shelltest.Recorder, system.CertificateManagerCommands) {
 	t.Helper()
-	t.Setenv("ID", system.ConstDistributionNameUbuntu)
+	system.SetOSReleaseForTest(t, map[string]string{"ID": system.ConstDistributionNameUbuntu})
 
 	runner := &shelltest.Recorder{Results: results}
 	cmds, err := system.IsSupportedOS(runner)
@@ -205,4 +205,66 @@ func commandsContaining(t *testing.T, substring string) []string {
 		}
 	}
 	return out
+}
+
+// TestAgentControlledFailsWithoutFreshLists: upgrading on stale lists finds nothing to do, which
+// must not be reported as an updated node.
+func TestAgentControlledFailsWithoutFreshLists(t *testing.T) {
+	results := map[string]shell.Result{}
+	for _, command := range commandsContaining(t, " update") {
+		results[command] = shell.Result{ExitCode: 100, Err: errors.New("exit status 100"), Output: "E: Failed to fetch"}
+	}
+	runner, cmds := agentControlledRunner(t, results)
+	resultFile := filepath.Join(t.TempDir(), "node-update.json")
+
+	if err := runAgentControlled(runner, cmds, system.ConstDistributionNameUbuntu, resultFile); err == nil {
+		t.Fatal("expected a failed apt-get update to be returned")
+	}
+	if runner.Ran(" upgrade") {
+		t.Errorf("expected no upgrade on stale lists, got %v", runner.Commands())
+	}
+	if _, err := os.Stat(resultFile); !os.IsNotExist(err) {
+		t.Errorf("expected no result file, stat err = %v", err)
+	}
+}
+
+// TestAgentControlledRefreshesListsBeforeCaCertificates: installing a missing ca-certificates from
+// empty or old lists fails.
+func TestAgentControlledRefreshesListsBeforeCaCertificates(t *testing.T) {
+	runner, cmds := agentControlledRunner(t, map[string]shell.Result{
+		"dpkg-query -W ca-certificates openssl": {ExitCode: 1},
+	})
+	if err := runAgentControlled(runner, cmds, system.ConstDistributionNameUbuntu, filepath.Join(t.TempDir(), "r.json")); err != nil {
+		t.Fatalf("runAgentControlled: %v", err)
+	}
+
+	refresh, install := -1, -1
+	for i, command := range runner.Commands() {
+		if refresh == -1 && strings.HasSuffix(command, " update") {
+			refresh = i
+		}
+		if strings.Contains(command, "install -y ca-certificates") {
+			install = i
+		}
+	}
+	if refresh == -1 || install == -1 || refresh > install {
+		t.Errorf("expected apt-get update before the ca-certificates install, got %v", runner.Commands())
+	}
+}
+
+// TestAgentControlledFailsOnDistributionItCannotUpdate: Oracle Linux passes IsSupportedOS, and an
+// empty ID is what a lost os-release looks like. Neither may be reported as updated.
+func TestAgentControlledFailsOnDistributionItCannotUpdate(t *testing.T) {
+	for _, distribution := range []string{system.ConstDistributionNameOracleLinux, ""} {
+		runner, cmds := agentControlledRunner(t, nil)
+		resultFile := filepath.Join(t.TempDir(), "node-update.json")
+
+		err := runAgentControlled(runner, cmds, distribution, resultFile)
+		if !errors.Is(err, system.ErrUnknownDistribution) {
+			t.Errorf("%q: expected ErrUnknownDistribution, got %v", distribution, err)
+		}
+		if _, err := os.Stat(resultFile); !os.IsNotExist(err) {
+			t.Errorf("%q: expected no result file, stat err = %v", distribution, err)
+		}
+	}
 }

@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
+	"time"
 
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/shell"
 )
 
 // UpdateSystem performs a system update based on the specified Linux distribution.
+//
+// It returns ErrUnknownDistribution, having run nothing, for a distribution it has no case for.
 //
 // This function accepts a `distribution` string representing the type of Linux distribution that needs
 // to be updated. Depending on the distribution provided, it will invoke the appropriate update function.
@@ -24,8 +28,7 @@ func UpdateSystem(runner shell.Runner, distribution string) error {
 	case ConstDistributionNameTurrisOS:
 		return updateTurris(runner)
 	default:
-		slog.Error("unknown distribution", slog.String("distribution", distribution))
-		return nil
+		return fmt.Errorf("%w: %q", ErrUnknownDistribution, distribution)
 	}
 }
 
@@ -34,7 +37,7 @@ func UpdateSystem(runner shell.Runner, distribution string) error {
 // locally (e.g. /etc/systemd/resolved.conf managed by LinuxAid), and with no stdin
 // that question aborts the whole upgrade. confdef/confold keep the local file.
 const (
-	dpkgConfigureCmd = "dpkg --force-confdef --force-confold --configure -a"
+	dpkgConfigureCmd = "env LC_ALL=C dpkg --force-confdef --force-confold --configure -a"
 	aptUpgradeCmd    = "apt-get " + aptLockTimeout + " -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade -y"
 	aptUpdateCmd     = "apt-get " + aptLockTimeout + " update"
 	aptAutoremoveCmd = "apt-get " + aptLockTimeout + " autoremove -y"
@@ -45,10 +48,60 @@ const (
 	aptLockTimeout = "-o DPkg::Lock::Timeout=600"
 )
 
+// dpkg has no lock timeout of its own, and apt's DPkg::Lock::Timeout does not cover the package
+// lists lock. Commands that need either are retried for as long as apt waits for the dpkg lock.
+// Variables so tests do not wait.
+var (
+	lockWaitTimeout   = 10 * time.Minute
+	lockRetryInterval = 10 * time.Second
+)
+
+// dpkgExitFatal is dpkg's exit status for a fatal error, a held lock among them.
+const dpkgExitFatal = 2
+
+// ErrUnknownDistribution is returned for a distribution UpdateSystem cannot update.
+var ErrUnknownDistribution = errors.New("unknown distribution")
+
 // ErrPostUpgradeCleanup marks a failure in the cache cleanup that runs after the packages were
 // upgraded (autoremove, clean). The node is updated by then, so callers that only care about the
 // upgrade, such as an agent-controlled run, can treat it as a warning.
 var ErrPostUpgradeCleanup = errors.New("post-upgrade cleanup failed")
+
+// RefreshAptLists runs apt-get update, waiting while another apt run holds the package lists lock.
+func RefreshAptLists(runner shell.Runner) error {
+	result := captureWaitingForLock(runner, aptUpdateCmd, aptListsLockHeld)
+	if !result.Succeeded() {
+		return fmt.Errorf("apt-get update failed: exit status %d: %s", result.ExitCode, strings.TrimSpace(result.Output))
+	}
+
+	return nil
+}
+
+// captureWaitingForLock runs command, and runs it again while lockHeld says that it failed on a
+// lock, for up to lockWaitTimeout.
+func captureWaitingForLock(runner shell.Runner, command string, lockHeld func(shell.Result) bool) shell.Result {
+	for waited := time.Duration(0); ; waited += lockRetryInterval {
+		result := runner.Capture(command)
+		if result.Succeeded() || !lockHeld(result) || waited >= lockWaitTimeout {
+			return result
+		}
+
+		slog.Info("another package manager holds the lock; waiting", slog.String("command", command))
+		time.Sleep(lockRetryInterval)
+	}
+}
+
+// dpkgLockHeld matches "dpkg: error: dpkg frontend lock was locked by another process with pid N"
+// and the wording of older versions, "... is locked by another process".
+func dpkgLockHeld(result shell.Result) bool {
+	return result.ExitCode == dpkgExitFatal && strings.Contains(result.Output, "locked by another process")
+}
+
+// aptListsLockHeld matches "E: Could not get lock /var/lib/apt/lists/lock. It is held by process N".
+// The path is the same in every language.
+func aptListsLockHeld(result shell.Result) bool {
+	return strings.Contains(result.Output, "/lists/lock")
+}
 
 func updateDebian(runner shell.Runner) error {
 	slog.Info("running apt update/upgrade/autoremove")
@@ -59,13 +112,14 @@ func updateDebian(runner shell.Runner) error {
 
 	// Finish any package left half-configured by an earlier interrupted run,
 	// otherwise apt refuses to upgrade.
-	if result := runner.Run(dpkgConfigureCmd); result.Err != nil || result.ExitCode != 0 {
-		slog.Error("failed to configure pending packages", slog.Any("error", result.Err), slog.Int("exit_code", result.ExitCode))
+	if result := captureWaitingForLock(runner, dpkgConfigureCmd, dpkgLockHeld); !result.Succeeded() {
+		slog.Error("failed to configure pending packages", slog.Any("error", result.Err),
+			slog.Int("exit_code", result.ExitCode), slog.String("output", result.Output))
 		return fmt.Errorf("dpkg --configure -a failed: exit status %d", result.ExitCode)
 	}
 
-	if result := runner.Quiet(aptUpdateCmd); result.Err != nil {
-		slog.Error("failed to update all repositories", slog.Any("error", result.Err))
+	if err := RefreshAptLists(runner); err != nil {
+		slog.Error("failed to update all repositories", slog.Any("error", err))
 	}
 
 	upgrade := runner.Run(aptUpgradeCmd)

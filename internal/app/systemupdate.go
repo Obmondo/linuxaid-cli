@@ -203,8 +203,12 @@ func runAgentControlled(runner shell.Runner, cmds system.CertificateManagerComma
 
 	slog.Info("agent-controlled system-update: packages only, no reboot", slog.String("result_file", resultFile))
 
-	// No separate cmds.UpdateRepositoryList here: on Debian it is a plain `apt update` without a
-	// lock timeout, and UpdateSystem refreshes the lists itself (with the timeout) before upgrading.
+	// UpdateSystem refreshes the lists again but only logs a failure. Without fresh lists the
+	// upgrade finds nothing to do and the node would be reported as updated, so here it is fatal.
+	// It also comes before the CA certificates, which may have to be installed from those lists.
+	if err := refreshRepositories(runner, cmds, distribution); err != nil {
+		return fmt.Errorf("unable to refresh the package lists: %w", err)
+	}
 
 	if err := cmds.CheckAndInstallCaCertificates(); err != nil {
 		return fmt.Errorf("unable to check if ca certs are installed: %w", err)
@@ -244,6 +248,17 @@ func runAgentControlled(runner shell.Runner, cmds system.CertificateManagerComma
 	return nil
 }
 
+// refreshRepositories refreshes the package lists. On Debian it does not use
+// cmds.UpdateRepositoryList, a plain apt update that fails at once when the lists are locked.
+func refreshRepositories(runner shell.Runner, cmds system.CertificateManagerCommands, distribution string) error {
+	switch distribution {
+	case system.ConstDistributionNameUbuntu, system.ConstDistributionNameDebian:
+		return system.RefreshAptLists(runner)
+	default:
+		return cmds.UpdateRepositoryList()
+	}
+}
+
 // SystemUpdate runs the update workflow. A returned error means the run failed in a way the
 // caller should surface as a non-zero exit; the paths that give up quietly return nil on purpose,
 // so systemd does not mark the unit failed for an inactive window or an unreachable API.
@@ -276,7 +291,7 @@ func SystemUpdate(cfg config.Config) error {
 	// kubeaid-agent owns the service window and the node's reboot, so branch off before any
 	// Obmondo API call, OpenVox run or reboot logic.
 	if cfg.AgentControlled {
-		return runAgentControlled(runner, cmds, os.Getenv("ID"), cfg.ResultFile)
+		return runAgentControlled(runner, cmds, system.OSRelease("ID"), cfg.ResultFile)
 	}
 
 	// check if agent disable file exists
@@ -352,7 +367,12 @@ func SystemUpdate(cfg config.Config) error {
 	}
 
 	// Apt/Yum/Zypper update
-	if err := system.UpdateSystem(runner, distribution); err != nil {
+	err = system.UpdateSystem(runner, distribution)
+	switch {
+	case errors.Is(err, system.ErrUnknownDistribution):
+		// Unchanged for timer runs: logged, and the rest of the workflow goes on.
+		slog.Error("no packages updated", slog.String("error", err.Error()))
+	case err != nil:
 		slog.Error("unable to update system", slog.String("error", err.Error()))
 		// Exit non-zero so the failed update is visible in systemd and monitoring.
 		return fmt.Errorf("unable to update system: %w", err)
