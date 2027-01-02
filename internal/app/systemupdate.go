@@ -1,12 +1,15 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
 
 	api "gitea.obmondo.com/EnableIT/linuxaid-cli/internal/obmondo"
+	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/provisioner"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/shell"
 
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/certs"
@@ -25,6 +28,12 @@ const (
 func cleanup(puppetService *puppet.Service) {
 	if err := puppetService.EnableAgent(); err != nil {
 		slog.Error("unable to remove agent disable file and enable puppet agent", slog.Any("error", err))
+
+		// A puppet that no longer starts cannot enable itself. The file is the one this run created,
+		// and leaving it behind would make every later run skip openvox as if an admin had disabled it.
+		if err := os.Remove(agentDisabledFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Error("unable to remove agent disable file", slog.Any("error", err))
+		}
 	}
 
 	slog.Info("ending system-update")
@@ -242,6 +251,12 @@ func SystemUpdate(cfg config.Config) error {
 	puppetService := puppet.NewService(obmondoAPI, runner, cfg)
 
 	if openvoxInitiallyEnabled && !cfg.SkipOpenvox {
+		// Something outside this run may have updated Ruby and broken puppet. The run below would then
+		// fail and end the update before it starts, in this window and every later one.
+		if err := provisioner.RepairTurrisPuppet(runner); err != nil {
+			return fmt.Errorf("unable to repair puppet: %w", err)
+		}
+
 		// Check if any existing puppet agent is already running
 		puppetService.WaitForAgent(constant.PuppetWaitForCertTimeOut)
 
@@ -271,7 +286,16 @@ func SystemUpdate(cfg config.Config) error {
 	}
 
 	// Apt/Yum/Zypper update
-	if err := system.UpdateSystem(runner, distribution); err != nil {
+	updateErr := system.UpdateSystem(runner, distribution)
+
+	// The update itself can bring a new Ruby, and even a failed one may have got that far. Repair
+	// puppet now, since it is needed to enable the agent again and for every run until the next window.
+	var repairErr error
+	if !cfg.SkipOpenvox {
+		repairErr = provisioner.RepairTurrisPuppet(runner)
+	}
+
+	if err := errors.Join(updateErr, repairErr); err != nil {
 		slog.Error("unable to update system", slog.String("error", err.Error()))
 		// Exit non-zero so the failed update is visible in systemd and monitoring.
 		return fmt.Errorf("unable to update system: %w", err)
