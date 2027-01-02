@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,11 +22,12 @@ const (
 	rebootGraceMinutes = 5
 )
 
-// bootDirectory and rebootGracePeriod are vars, not consts, so tests can point them at a
-// temporary directory and shorten the wait.
+// These are vars, not consts, so tests can point the directories at a temporary one and shorten
+// the wait. turrisNotifyDirectory holds one directory per pending TurrisOS notification.
 var (
-	bootDirectory     = "/boot"
-	rebootGracePeriod = rebootGraceMinutes * time.Minute
+	bootDirectory         = "/boot"
+	turrisNotifyDirectory = "/tmp/user_notify"
+	rebootGracePeriod     = rebootGraceMinutes * time.Minute
 )
 
 func getRebootCommand(distribution string) string {
@@ -38,8 +40,9 @@ func getRebootCommand(distribution string) string {
 }
 
 // CheckKernelAndRebootIfNeeded reboots the node when a newer kernel than the running one is
-// installed, unless noReboot is set. It always logs which branch it took: a silent no-op here
-// is what previously hid nodes that never rebooted after an update.
+// installed, or when TurrisOS asks for a restart, unless noReboot is set. It always logs which
+// branch it took: a silent no-op here is what previously hid nodes that never rebooted after an
+// update.
 func CheckKernelAndRebootIfNeeded(runner shell.Runner, distribution string, noReboot bool) error {
 	var installedKernel string
 	var err error
@@ -77,16 +80,18 @@ func CheckKernelAndRebootIfNeeded(runner shell.Runner, distribution string, noRe
 		return errors.New("empty output from uname -r")
 	}
 
-	compareInstalled := installedKernel
-
-	if compareInstalled == runningKernel {
-		slog.Info("running kernel is already the newest installed kernel, no reboot needed",
-			slog.String("kernel", runningKernel))
-		return nil
+	reason := "a newer kernel is installed"
+	if installedKernel == runningKernel {
+		if distribution != ConstDistributionNameTurrisOS || !turrisRestartRequested() {
+			slog.Info("running kernel is already the newest installed kernel, no reboot needed",
+				slog.String("kernel", runningKernel))
+			return nil
+		}
+		reason = "TurrisOS needs a restart to finish an update"
 	}
 
 	if noReboot {
-		slog.Info("a newer kernel is installed but reboot is disabled, not rebooting",
+		slog.Info(reason+" but reboot is disabled, not rebooting",
 			slog.String("installed_kernel", installedKernel),
 			slog.String("running_kernel", runningKernel))
 		return nil
@@ -97,7 +102,32 @@ func CheckKernelAndRebootIfNeeded(runner shell.Runner, distribution string, noRe
 		return err
 	}
 
-	return reboot(runner, distribution, installedKernel, runningKernel)
+	return reboot(runner, distribution, reason, installedKernel, runningKernel)
+}
+
+// turrisRestartRequested reports whether TurrisOS has a pending restart notification. pkgupdate
+// creates one when an updated package needs a restart, and the router's notifier then schedules the
+// reboot by itself, by default 3 days later at 03:30. Restarting now keeps it inside the service
+// window. Both the notification and the scheduled reboot live on tmpfs, so a reboot clears them.
+func turrisRestartRequested() bool {
+	matches, err := filepath.Glob(filepath.Join(turrisNotifyDirectory, "*", "severity"))
+	if err != nil {
+		slog.Warn("unable to look for TurrisOS notifications", slog.Any("error", err))
+		return false
+	}
+
+	for _, match := range matches {
+		severity, err := os.ReadFile(match)
+		if err != nil {
+			slog.Warn("unable to read TurrisOS notification", slog.Any("error", err))
+			continue
+		}
+		if strings.TrimSpace(string(severity)) == "restart" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // reboot asks PID 1 to reboot and then blocks until the machine goes down. The request is
@@ -105,8 +135,8 @@ func CheckKernelAndRebootIfNeeded(runner shell.Runner, distribution string, noRe
 // and once its main process exits systemd tears down the unit's cgroup, which can kill the
 // pending reboot before the kernel goes down. If the machine is still up after the grace
 // period the reboot did not take effect, so report it rather than hang the service forever.
-func reboot(runner shell.Runner, distribution, installedKernel, runningKernel string) error {
-	slog.Info("a newer kernel is installed, rebooting now",
+func reboot(runner shell.Runner, distribution, reason, installedKernel, runningKernel string) error {
+	slog.Info(reason+", rebooting now",
 		slog.String("installed_kernel", installedKernel),
 		slog.String("running_kernel", runningKernel))
 

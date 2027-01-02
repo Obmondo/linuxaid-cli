@@ -249,6 +249,10 @@ func TestCheckTurrisKernelAndRebootIfNeeded(t *testing.T) {
 	})
 	rebootGracePeriod = time.Millisecond
 
+	origNotify := turrisNotifyDirectory
+	t.Cleanup(func() { turrisNotifyDirectory = origNotify })
+	turrisNotifyDirectory = t.TempDir()
+
 	t.Run("reboots when newer kernel package installed on Turris with real opkg format", func(t *testing.T) {
 		runner := &shelltest.Recorder{Results: map[string]shell.Result{
 			testUnameCmd: {Output: testTurrisUnameOut},
@@ -305,4 +309,55 @@ func TestCheckTurrisKernelAndRebootIfNeeded(t *testing.T) {
 			t.Error("expected error when opkg output is empty, got nil")
 		}
 	})
+}
+
+// TestTurrisRestartNotification covers updates that need a restart without bringing a new kernel.
+// TurrisOS would otherwise schedule that restart itself, outside the service window.
+func TestTurrisRestartNotification(t *testing.T) {
+	origGrace, origNotify := rebootGracePeriod, turrisNotifyDirectory
+	t.Cleanup(func() {
+		rebootGracePeriod = origGrace
+		turrisNotifyDirectory = origNotify
+	})
+	rebootGracePeriod = time.Millisecond
+
+	tests := []struct {
+		name       string
+		severities []string
+		noReboot   bool
+		wantReboot bool
+	}{
+		{name: "restart among other notifications", severities: []string{"update", "restart"}, wantReboot: true},
+		{name: "only other notifications", severities: []string{"update", "error"}},
+		{name: "no notifications"},
+		{name: "restart with reboot disabled", severities: []string{"restart"}, noReboot: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			turrisNotifyDirectory = t.TempDir()
+			for _, severity := range test.severities {
+				dir := filepath.Join(turrisNotifyDirectory, "1767312000-"+severity)
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "severity"), []byte(severity+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := &shelltest.Recorder{Results: map[string]shell.Result{
+				testUnameCmd: {Output: testTurrisUnameOut},
+				testOpkgCmd:  {Output: "kernel - 6.6.88-r1\n"},
+			}}
+
+			// The fake runner never goes down, so a requested reboot ends in an error.
+			err := CheckKernelAndRebootIfNeeded(runner, ConstDistributionNameTurrisOS, test.noReboot)
+			if (err != nil) != test.wantReboot {
+				t.Errorf("unexpected result: %v", err)
+			}
+			if got := slices.Contains(runner.Commands(), turrisRebootCommand); got != test.wantReboot {
+				t.Errorf("reboot ran: %v, want %v (commands: %v)", got, test.wantReboot, runner.Commands())
+			}
+		})
+	}
 }
