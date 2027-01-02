@@ -9,6 +9,14 @@ const (
 	PuppetConfig       = "/etc/puppetlabs/puppet/puppet.conf"
 	OpenvoxVersion     = "8.32.0"
 	PuppetMajorVersion = "openvox8"
+	// OpenfactVersion is installed next to the openvox gem on TurrisOS; everywhere else the
+	// openvox-agent package bundles its own openfact. It has to be bumped together with
+	// OpenvoxVersion: openfact 5.x is released for openvox 8.x, and openfact 6.x for openvox 9.x.
+	// The openvox 8 gem also accepts openfact 6, so without a version here gem picks the wrong
+	// series. Stay on 5.7.5 or later in the 5.x series: older ones can report a commit hash as
+	// os.release on TurrisOS. LinuxAid upgrades openvox on installed routers through
+	// common::system::openvox::version, so keep that in step too.
+	OpenfactVersion    = "5.7.5"
 	PuppetCertEnv      = "PUPPETCERT"
 	PuppetPrivKeyEnv   = "PUPPETPRIVKEY"
 	InstallTokenEnv    = "TOKEN"

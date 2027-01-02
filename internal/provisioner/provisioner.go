@@ -3,12 +3,14 @@ package provisioner
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"runtime"
 
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/constant"
 	api "gitea.obmondo.com/EnableIT/linuxaid-cli/internal/obmondo"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/puppet"
+	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/shell"
 	"gitea.obmondo.com/EnableIT/linuxaid-cli/internal/system"
 )
 
@@ -176,18 +178,47 @@ func (s *Provisioner) provisionForSuse() error {
 	return nil
 }
 
+// turrisInstallCommands returns the commands that install puppet via gem on TurrisOS. openfact is
+// named explicitly because openvox alone pulls in a release meant for the next openvox series, see
+// constant.OpenfactVersion. They are safe to run again on a router that already has all of it.
+func turrisInstallCommands() []string {
+	return []string{
+		"opkg update",
+		"opkg install ruby ruby-stdlib ruby-dev ruby-gems",
+		fmt.Sprintf("gem install --no-document openfact:%s openvox:%s", constant.OpenfactVersion, constant.OpenvoxVersion),
+	}
+}
+
 // provisionForTurris installs puppet via gem on TurrisOS
 func (s *Provisioner) provisionForTurris() error {
-	if err := s.puppet.RunLogged("opkg update"); err != nil {
-		return err
-	}
-	if err := s.puppet.RunLogged("opkg install ruby ruby-stdlib ruby-dev ruby-gems"); err != nil {
-		return err
+	for _, command := range turrisInstallCommands() {
+		if err := s.puppet.RunLogged(command); err != nil {
+			return err
+		}
 	}
 
-	installCmd := fmt.Sprintf("gem install -v %s --no-document openvox", constant.OpenvoxVersion)
-	if err := s.puppet.RunLogged(installCmd); err != nil {
-		return err
+	return nil
+}
+
+// RepairTurrisPuppet reinstalls puppet on TurrisOS if it no longer starts, and does nothing on other
+// distributions. Gems are installed per Ruby minor version (/usr/lib/ruby/gems/3.3), so a TurrisOS
+// update that brings a new Ruby leaves openvox and openfact behind. Only a broken puppet is
+// touched, so a version that LinuxAid has since upgraded to is never rolled back. The commands run
+// locally rather than through RunLogged, which reports a failure as a failed installation.
+func RepairTurrisPuppet(runner shell.Runner) error {
+	if system.OSRelease("ID") != system.ConstDistributionNameTurrisOS {
+		return nil
+	}
+
+	if runner.Quiet("puppet --version").Succeeded() {
+		return nil
+	}
+
+	slog.Warn("puppet does not start, reinstalling it")
+	for _, command := range turrisInstallCommands() {
+		if result := runner.Run(command); !result.Succeeded() {
+			return fmt.Errorf("%q failed with exit status %d: %w", command, result.ExitCode, result.Err)
+		}
 	}
 
 	return nil
